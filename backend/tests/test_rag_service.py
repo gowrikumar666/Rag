@@ -1,16 +1,20 @@
 from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
+
 from app.config import Settings
 from app.services.rag_service import RagService
 
 
-class FakeOllama:
+class FakeGroq:
     def __init__(self):
         self.chat_call = None
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
-    def chat(self, **kwargs):
+    def create(self, **kwargs):
         self.chat_call = kwargs
-        return SimpleNamespace(message=SimpleNamespace(content="Found in the policy."))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Found in the policy."))])
 
 
 class FakeIndex:
@@ -46,9 +50,8 @@ def test_ingest_uses_document_schema_fields(monkeypatch) -> None:
             self.document = document
 
     service = RagService(Settings(pinecone_api_key="test"), registry=FakeRegistry())
-    ollama = FakeOllama()
     index = FakeIndex()
-    monkeypatch.setattr(service, "_clients", lambda: (ollama, index))
+    monkeypatch.setattr(service, "_index_client", lambda: index)
 
     result = service.ingest("doc-1", "policy.pdf", [SimpleNamespace(page=2, text="The policy requires approval.")], 3)
 
@@ -64,18 +67,30 @@ def test_ingest_uses_document_schema_fields(monkeypatch) -> None:
     assert index.documents.upsert_call["namespace"] == "company-workspace"
 
 
-def test_answer_uses_configured_gemma_model_and_returns_sources(monkeypatch) -> None:
-    service = RagService(Settings(pinecone_api_key="test"), registry=None)
-    ollama = FakeOllama()
+def test_answer_uses_configured_groq_model_and_returns_sources(monkeypatch) -> None:
+    service = RagService(Settings(_env_file=None, groq_api_key="test", groq_chat_model="test-model", pinecone_api_key="test"), registry=None)
+    groq = FakeGroq()
     index = FakeIndex()
-    monkeypatch.setattr(service, "_clients", lambda: (ollama, index))
+    monkeypatch.setattr(service, "_chat_client", lambda: groq)
+    monkeypatch.setattr(service, "_index_client", lambda: index)
 
-    answer, sources = service.answer("What does the policy require?")
+    answer, sources = service.answer("What does the policy require?", document_ids=["doc-1"])
 
     assert answer == "Found in the policy."
     assert sources[0].filename == "policy.pdf"
     assert sources[0].page == 2
-    assert ollama.chat_call["model"] == "gemma4:31b-cloud"
-    assert ollama.chat_call["options"] == {"temperature": 0.1}
+    assert groq.chat_call["model"] == "test-model"
+    assert groq.chat_call["temperature"] == 0.1
     assert [call["score_by"][0]["type"] for call in index.documents.search_calls] == ["embed", "text"]
     assert all(call["top_k"] == 24 for call in index.documents.search_calls)
+    assert all(call["filter"] == {"document_id": {"$in": ["doc-1"]}} for call in index.documents.search_calls)
+
+
+def test_chat_client_requires_groq_api_key() -> None:
+    service = RagService(Settings(_env_file=None), registry=None)
+
+    with pytest.raises(HTTPException) as error:
+        service._chat_client()
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "Configure GROQ_API_KEY in backend/.env to enable chat."

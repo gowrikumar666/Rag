@@ -30,3 +30,9 @@ def test_chat_rejects_blank_question_without_provider_calls() -> None:
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Question cannot be blank."
+
+
+def test_chat_rejects_empty_document_selection() -> None:
+    response = client.post("/api/chat", json={"question": "What changed?", "document_ids": []})
+
+    assert response.status_code == 422

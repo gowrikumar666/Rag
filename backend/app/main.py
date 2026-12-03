@@ -53,5 +53,5 @@ def chat(request: ChatRequest) -> ChatResponse:
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Question cannot be blank.")
-    answer, sources = rag_service.answer(question)
+    answer, sources = rag_service.answer(question, document_ids=request.document_ids)
     return ChatResponse(answer=answer, sources=sources)

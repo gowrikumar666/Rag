@@ -25,6 +25,7 @@ function readHistory() {
 
 function App() {
   const [documents, setDocuments] = useState([])
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState([])
   const [messages, setMessages] = useState(readHistory)
   const [question, setQuestion] = useState('')
   const [loading, setLoading] = useState(false)
@@ -42,7 +43,7 @@ function App() {
   useEffect(() => {
     let active = true
     Promise.all([request('/api/health'), request('/api/documents')]).then(([, result]) => {
-      if (active) { setApiOnline(true); setDocuments(result.documents); setError('') }
+      if (active) { setApiOnline(true); setDocuments(result.documents); setSelectedDocumentIds(result.documents.map((document) => document.id)); setError('') }
     }).catch((requestError) => {
       if (active) { setApiOnline(false); setError(requestError.message) }
     })
@@ -63,6 +64,7 @@ function App() {
     try {
       const added = await request('/api/documents', { method: 'POST', body: formData })
       setDocuments((current) => [added, ...current])
+      setSelectedDocumentIds((current) => [...new Set([...current, added.id])])
       setShowDocuments(true)
     } catch (requestError) { setError(requestError.message) }
     finally { setUploading(false); if (fileInput.current) fileInput.current.value = '' }
@@ -74,7 +76,14 @@ function App() {
     try {
       await request(`/api/documents/${encodeURIComponent(document.id)}`, { method: 'DELETE' })
       setDocuments((current) => current.filter((item) => item.id !== document.id))
+      setSelectedDocumentIds((current) => current.filter((id) => id !== document.id))
     } catch (requestError) { setError(requestError.message) }
+  }
+
+  function toggleDocument(documentId) {
+    setSelectedDocumentIds((current) => current.includes(documentId)
+      ? current.filter((id) => id !== documentId)
+      : [...current, documentId])
   }
 
   async function sendMessage(event) {
@@ -86,7 +95,7 @@ function App() {
     setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'user', content: text, createdAt: Date.now() }])
     setLoading(true)
     try {
-      const result = await request('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: text }) })
+      const result = await request('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: text, document_ids: selectedDocumentIds }) })
       setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'assistant', content: result.answer, sources: result.sources, createdAt: Date.now() }])
     } catch (requestError) { setError(requestError.message) }
     finally { setLoading(false) }
@@ -115,8 +124,8 @@ function App() {
             <span><strong>{uploading ? 'Indexing PDF…' : 'Add a document'}</strong><small>{uploading ? 'Extracting pages and creating embeddings' : 'PDF only · up to 20 MB'}</small></span>
             <input ref={fileInput} type="file" accept="application/pdf,.pdf" hidden onChange={(event) => uploadFile(event.target.files?.[0])} />
           </button>
-          <div className="library-list-heading"><span>INDEXED FILES</span><span>{documents.length}</span></div>
-          <div className="document-list">{documents.map((document) => <DocumentItem key={document.id} document={document} onDelete={deleteDocument} />)}
+          <div className="library-list-heading"><span>{selectedDocumentIds.length} SELECTED</span><button type="button" onClick={() => setSelectedDocumentIds(selectedDocumentIds.length === documents.length ? [] : documents.map((document) => document.id))} disabled={!documents.length}>{selectedDocumentIds.length === documents.length ? 'Clear' : 'Select all'}</button></div>
+          <div className="document-list">{documents.map((document) => <DocumentItem key={document.id} document={document} selected={selectedDocumentIds.includes(document.id)} onSelect={toggleDocument} onDelete={deleteDocument} />)}
             {!documents.length && <div className="library-empty"><FileText size={22} /><p>No documents yet</p><span>Upload a company PDF to start asking questions.</span></div>}
           </div>
           <div className="privacy-note"><ShieldCheck size={16} /><span>Indexed content is scoped to this workspace. API keys remain on the server.</span></div>
@@ -133,8 +142,8 @@ function App() {
             </div>}
           </section>
           <form className="composer" onSubmit={sendMessage}>
-            <textarea aria-label="Ask a question about your documents" placeholder={documents.length ? 'Ask a question about your documents…' : 'Upload a document to get started…'} value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendMessage() } }} maxLength={4000} rows={1} disabled={!apiOnline || !documents.length || loading} />
-            <div className="composer-footer"><span><Check size={13} /> Answers cite their sources</span><button className="send-button" type="submit" aria-label="Send question" disabled={!apiOnline || !documents.length || !question.trim() || loading}>{loading ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
+            <textarea aria-label="Ask a question about your documents" placeholder={!documents.length ? 'Upload a document to get started…' : selectedDocumentIds.length ? 'Ask a question about selected documents…' : 'Select a document to ask a question…'} value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendMessage() } }} maxLength={4000} rows={1} disabled={!apiOnline || !selectedDocumentIds.length || loading} />
+            <div className="composer-footer"><span><Check size={13} /> Answers cite their sources</span><button className="send-button" type="submit" aria-label="Send question" disabled={!apiOnline || !selectedDocumentIds.length || !question.trim() || loading}>{loading ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={18} />}</button></div>
           </form>
           <p className="disclaimer">AI can make mistakes. Verify important information against the cited document.</p>
         </main>

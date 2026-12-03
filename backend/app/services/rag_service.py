@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
-from ollama import Client as OllamaClient
+from groq import Groq
 from pinecone import Pinecone
 from pinecone.exceptions import NotFoundException
 
@@ -18,22 +18,27 @@ class RagService:
     def __init__(self, settings: Settings, registry: DocumentRegistry):
         self.settings = settings
         self.registry = registry
-        self._ollama: OllamaClient | None = None
+        self._groq: Groq | None = None
         self._pinecone: Pinecone | None = None
         self._index: Any = None
 
-    def _clients(self) -> tuple[OllamaClient, Any]:
-        if self._ollama is None:
-            self._ollama = OllamaClient(host=self.settings.ollama_host)
+    def _chat_client(self) -> Groq:
+        if not self.settings.groq_api_key:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Configure GROQ_API_KEY in backend/.env to enable chat.")
+        if self._groq is None:
+            self._groq = Groq(api_key=self.settings.groq_api_key)
+        return self._groq
+
+    def _index_client(self) -> Any:
         if not self.settings.pinecone_api_key:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Configure PINECONE_API_KEY in backend/.env and ensure Ollama is running with cloud access signed in.")
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Configure PINECONE_API_KEY in backend/.env.")
         if self._index is None:
             self._pinecone = Pinecone(api_key=self.settings.pinecone_api_key)
             try:
                 description = self._pinecone.describe_index(self.settings.pinecone_index_name)
                 index_dimension = getattr(description, "dimension", None)
                 if index_dimension != self.settings.embedding_dimension:
-                    raise HTTPException(status_code=503, detail=f"Pinecone index dimension is {index_dimension}; Ollama embeddings require {self.settings.embedding_dimension}. Create a matching index and re-upload documents.")
+                    raise HTTPException(status_code=503, detail=f"Pinecone index dimension is {index_dimension}; the configured embedding dimension is {self.settings.embedding_dimension}. Create a matching index and re-upload documents.")
                 self._index = self._pinecone.Index(self.settings.pinecone_index_name)
             except HTTPException:
                 raise
@@ -43,14 +48,14 @@ class RagService:
             except Exception as exc:
                 logger.exception("Could not connect to Pinecone index")
                 raise HTTPException(status_code=503, detail=f"Pinecone index '{self.settings.pinecone_index_name}' is unavailable. Verify its name, key, and {self.settings.embedding_dimension} dimensions.") from exc
-        return self._ollama, self._index
+        return self._index
 
     def ingest(self, document_id: str, filename: str, pages: list[PageText], page_count: int) -> dict[str, str | int]:
         chunks = split_pages(pages, self.settings.chunk_size, self.settings.chunk_overlap)
         if not chunks:
             raise HTTPException(status_code=422, detail="No text chunks could be created from this PDF.")
 
-        _, index = self._clients()
+        index = self._index_client()
         try:
             for start in range(0, len(chunks), 96):
                 batch = chunks[start : start + 96]
@@ -88,22 +93,26 @@ class RagService:
             raise HTTPException(status_code=500, detail="The document was indexed but could not be registered. Please retry.") from exc
         return document
 
-    def answer(self, question: str) -> tuple[str, list[SourceCitation]]:
-        client, index = self._clients()
+    def answer(self, question: str, document_ids: list[str] | None = None) -> tuple[str, list[SourceCitation]]:
+        client = self._chat_client()
+        index = self._index_client()
         candidate_top_k = min(self.settings.retrieval_top_k * 3, 60)
         search_fields = ["chunk_text", "title", "document_id", "filename", "page"]
+        document_filter = {"document_id": {"$in": document_ids}} if document_ids is not None else None
         try:
             semantic_result = index.documents.search(
                 top_k=candidate_top_k,
                 namespace=self.settings.pinecone_namespace,
                 score_by=[{"type": "embed", "field": "chunk_text", "query": question}],
                 include_fields=search_fields,
+                filter=document_filter,
             )
             keyword_result = index.documents.search(
                 top_k=candidate_top_k,
                 namespace=self.settings.pinecone_namespace,
                 score_by=[{"type": "text", "field": "chunk_text", "query": question}],
                 include_fields=search_fields,
+                filter=document_filter,
             )
         except Exception as exc:
             logger.exception("Pinecone hybrid document search failed")
@@ -139,25 +148,25 @@ class RagService:
             context_parts.append(f"[Source: {filename}, page {page}]\n{text}")
 
         try:
-            response = client.chat(
-                model=self.settings.ollama_chat_model,
+            response = client.chat.completions.create(
+                model=self.settings.groq_chat_model,
                 messages=[
                     {"role": "system", "content": "Answer the user's question using only the supplied document excerpts. If the excerpts do not contain enough evidence, say exactly that you could not find the answer in the uploaded documents. Do not use outside knowledge or invent details. Refer to supporting sources by filename and page."},
                     {"role": "user", "content": "Document excerpts:\n\n" + "\n\n".join(context_parts) + f"\n\nQuestion: {question}"},
                 ],
-                options={"temperature": 0.1},
+                temperature=0.1,
             )
         except Exception as exc:
-            logger.exception("Ollama answer generation failed")
-            raise HTTPException(status_code=502, detail=f"Ollama could not generate an answer. Check cloud sign-in and the '{self.settings.ollama_chat_model}' model name.") from exc
-        answer = response.message.content or "I couldn't find that information in the uploaded documents."
+            logger.exception("Groq answer generation failed")
+            raise HTTPException(status_code=502, detail=f"Groq could not generate an answer. Check GROQ_API_KEY and the '{self.settings.groq_chat_model}' model name.") from exc
+        answer = response.choices[0].message.content or "I couldn't find that information in the uploaded documents."
         return answer, citations
 
     def delete(self, document_id: str) -> bool:
         document = self.registry.get(document_id)
         if document is None:
             return False
-        _, index = self._clients()
+        index = self._index_client()
         try:
             index.documents.delete(filter={"document_id": {"$eq": document_id}}, namespace=self.settings.pinecone_namespace)
         except Exception as exc:

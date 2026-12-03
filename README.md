@@ -1,20 +1,20 @@
 # Fieldnote: Company Knowledge
 
-A local full-stack RAG chatbot for company PDFs. The FastAPI backend extracts page text with PyPDF, writes chunks to Pinecone's document API, and combines integrated semantic search with full-text keyword search before generating an answer with Ollama Cloud `gemma4:31b-cloud`. The React/Vite frontend supports PDF uploads, document management, chat history, and expandable filename/page citations.
+A local full-stack RAG chatbot for company PDFs. The FastAPI backend extracts page text with PyPDF, writes chunks to Pinecone's document API, and combines integrated semantic search with full-text keyword search before generating an answer with the Groq API. The React/Vite frontend supports PDF uploads, document management, chat history, and expandable filename/page citations.
 
 ## Requirements
 
 - Python 3.10 or newer
 - Node.js 20.19+ or 22.12+
-- Ollama installed and signed in for Ollama Cloud model access
+- A Groq account and API key
 - A Pinecone project and API key
 
 ## Configure Pinecone and API keys
 
-1. Install Ollama and sign in to Ollama Cloud with `ollama signin`. Gemma Cloud inference sends prompts to Ollama's cloud service; it is not run locally.
+1. Create a Groq API key. Chat questions and retrieved document excerpts are sent to Groq for answer generation.
 2. In Pinecone, use the existing `ragone1` document index. Its schema must contain the `chunk_text` string field with integrated embedding enabled at **1024 dimensions** and cosine similarity, plus a `title` string field. The application writes and searches this schema through Pinecone's Documents API.
 3. If creating a replacement index, create a **document index**, not a legacy vector index, and configure those same `chunk_text` and `title` fields. The default index embedding model is Pinecone's `llama-text-embed-v2`.
-4. Copy `.env.example` to `backend/.env` and replace `PINECONE_API_KEY`. Keep this file private; it is ignored by Git. Never put the Pinecone key in a `VITE_` variable.
+4. Copy `.env.example` to `backend/.env` and set `GROQ_API_KEY` and `PINECONE_API_KEY`. Keep this file private; it is ignored by Git. Never put either key in a `VITE_` variable.
 
 PowerShell, from the project root:
 
@@ -23,7 +23,7 @@ Copy-Item .env.example backend/.env
 notepad backend/.env
 ```
 
-The defaults are `gemma4:31b-cloud` for generation, `ragone1` for the Pinecone index, and 8 final context chunks per question. Pinecone retrieves candidates by both semantic embedding and BM25 text matching, then merges rankings with reciprocal-rank fusion. Set `OLLAMA_HOST`, `OLLAMA_CHAT_MODEL`, `EMBEDDING_DIMENSION`, `PINECONE_INDEX_NAME`, `RETRIEVAL_TOP_K`, or `MINIMUM_SIMILARITY` in `backend/.env` to override defaults. The default namespace is `company-workspace`; keep it stable between runs. The SQLite registry is created automatically at `backend/data/documents.sqlite3`.
+The defaults are `llama-3.3-70b-versatile` for generation, `ragone1` for the Pinecone index, and 8 final context chunks per question. Set `GROQ_CHAT_MODEL`, `EMBEDDING_DIMENSION`, `PINECONE_INDEX_NAME`, `RETRIEVAL_TOP_K`, or `MINIMUM_SIMILARITY` in `backend/.env` to override defaults. Pinecone retrieves candidates by both semantic embedding and BM25 text matching, then merges rankings with reciprocal-rank fusion. The default namespace is `company-workspace`; keep it stable between runs. The SQLite registry is created automatically at `backend/data/documents.sqlite3`.
 
 If your index is not 1024-dimensional, create a new 1024-dimensional cosine index and re-upload all PDFs. Embeddings from different models or dimensions cannot be mixed.
 
@@ -34,7 +34,6 @@ Open two terminals in the project root.
 Terminal 1, backend:
 
 ```powershell
-ollama signin
 cd backend
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -89,7 +88,7 @@ cd frontend
 npm run build
 ```
 
-The tests cover chunk overlap and page attribution, PDF validation, registry persistence, API health/input validation, and mocked Pinecone hybrid retrieval plus Gemma chat. Live Ollama Cloud and Pinecone requests require a signed-in Ollama installation and configured Pinecone credentials; they are not mocked as end-to-end tests.
+The tests cover chunk overlap and page attribution, PDF validation, registry persistence, API health/input validation, and mocked Pinecone hybrid retrieval plus Groq chat. Live Groq and Pinecone requests require configured API credentials; they are not mocked as end-to-end tests.
 
 ## Deployment and tenant isolation
 
@@ -97,8 +96,7 @@ This is a **single-workspace starter**, not a multi-user service. It has no logi
 
 ## Troubleshooting
 
-- **Ollama unavailable:** confirm the Ollama app/service is running at `OLLAMA_HOST` (default `http://localhost:11434`). Test with `ollama list` and `ollama run gemma4:31b-cloud`.
-- **Gemma Cloud access or model error:** sign in with `ollama signin`, confirm your Ollama Cloud access, and verify the configured model name with `ollama run gemma4:31b-cloud`. Cloud inference requires internet access and sends prompts to Ollama.
+- **Groq chat error:** confirm `GROQ_API_KEY` is set in `backend/.env` and `GROQ_CHAT_MODEL` is a model currently available to your Groq account. Restart FastAPI after changing either setting.
 - **Pinecone document schema error:** `ragone1` must be a document index with the embedded `chunk_text` field and `title` field; a vector-only index rejects document API writes.
 - **Missing Pinecone index:** verify `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, and that the index is ready in the correct project/region. Restart the backend after changing settings.
 - **Embedding dimension mismatch:** the `chunk_text` field in Pinecone must use a 1024-dimensional embedding configuration with cosine similarity. Re-upload documents after changing the index's embedding configuration.

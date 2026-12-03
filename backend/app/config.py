@@ -8,8 +8,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    ollama_host: str = "http://localhost:11434"
-    ollama_chat_model: str = "gemma4:31b-cloud"
+    groq_api_key: str = ""
+    groq_chat_model: str = "llama-3.3-70b-versatile"
     embedding_dimension: int = Field(default=1024, gt=0)
     pinecone_api_key: str = ""
     pinecone_index_name: str = "ragtwo"
