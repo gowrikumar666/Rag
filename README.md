@@ -38,8 +38,10 @@ cd backend
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-uvicorn app.main:app --reload
+python -m uvicorn app.main:app --reload
 ```
+
+Run the backend command from the `backend` directory. Starting Uvicorn from the project root can fail with `ModuleNotFoundError: No module named 'app'`.
 
 On macOS/Linux, activate with `source .venv/bin/activate` after creating the environment with `python3 -m venv .venv`.
 
